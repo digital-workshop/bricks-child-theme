@@ -2,6 +2,18 @@
 
 Alle wichtigen Änderungen am Theme. Ältere Versionen (vor 1.0) sind auf der [Releases-Seite](https://github.com/digital-workshop/bricks-child-theme/releases) dokumentiert.
 
+## [1.1.5] – 2026-12-16
+
+### Behoben
+
+- **Bild wiederherstellen:** Die neu erzeugten Vorschaugrößen des Originals werden nicht mehr gleich wieder gelöscht. Entfernt werden jetzt nur die WebP/AVIF-Dateien.
+
+## [1.1.4] – 2026-12-16
+
+### Behoben
+
+- **Automatische Bildoptimierung:** Bei neuen Uploads entstehen jetzt auch die Vorschaugrößen in WebP bzw. AVIF, und große Bilder fallen nicht mehr auf JPG/PNG zurück. Hochformat-Fotos vom Handy werden richtig gedreht. Früher hochgeladene Bilder ändern sich dadurch nicht.
+
 ## [1.1.3] – 2026-11-24
 
 ### Geändert

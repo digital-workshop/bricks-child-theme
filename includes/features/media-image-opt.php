@@ -135,30 +135,39 @@ function snn_image_opt_auto_resolve_format() {
     return array('mime' => 'image/webp', 'ext' => 'webp');
 }
 
-add_action('add_attachment', 'snn_auto_optimize_on_upload');
-function snn_auto_optimize_on_upload($attachment_id) {
+/**
+ * Convert new JPG/PNG uploads before WordPress creates the attachment.
+ *
+ * This has to happen on wp_handle_upload: the upload handlers (media modal,
+ * REST, sideload) keep their own copy of the file path and build all image
+ * sizes from it, so swapping the file any later would leave JPG/PNG sizes.
+ */
+add_filter('wp_handle_upload', 'snn_auto_optimize_on_upload');
+function snn_auto_optimize_on_upload($upload) {
     $options = snn_image_opt_auto_get_settings();
-    if (empty($options['enabled'])) {
-        return;
+    if (empty($options['enabled']) || empty($upload['file']) || empty($upload['type'])) {
+        return $upload;
     }
 
-    $mime_type = get_post_mime_type($attachment_id);
-    if (!in_array($mime_type, array('image/jpeg', 'image/png'), true)) {
-        return; // Skip GIF (animation), SVG, and already-WebP/AVIF uploads.
+    if (!in_array($upload['type'], array('image/jpeg', 'image/png'), true)) {
+        return $upload; // Skip GIF (animation), SVG, and already-WebP/AVIF uploads.
     }
 
-    $original_file = get_attached_file($attachment_id);
-    if (!$original_file || !file_exists($original_file)) {
-        return;
+    $original_file = $upload['file'];
+    if (!file_exists($original_file)) {
+        return $upload;
     }
 
     $target = snn_image_opt_auto_resolve_format();
 
     $editor = wp_get_image_editor($original_file);
     if (is_wp_error($editor)) {
-        error_log('SNN auto image optimization: could not load image editor for attachment ' . $attachment_id . ': ' . $editor->get_error_message());
-        return;
+        error_log('SNN auto image optimization: could not load image editor for ' . $original_file . ': ' . $editor->get_error_message());
+        return $upload;
     }
+
+    // The converted file carries no EXIF data, so apply the camera rotation now.
+    $editor->maybe_exif_rotate();
 
     if (!empty($options['quality'])) {
         $editor->set_quality((int) $options['quality']);
@@ -170,8 +179,8 @@ function snn_auto_optimize_on_upload($attachment_id) {
 
     $saved = $editor->save($candidate_path, $target['mime']);
     if (is_wp_error($saved)) {
-        error_log('SNN auto image optimization: failed to save converted image for attachment ' . $attachment_id . ': ' . $saved->get_error_message());
-        return;
+        error_log('SNN auto image optimization: failed to save converted image for ' . $original_file . ': ' . $saved->get_error_message());
+        return $upload;
     }
 
     $original_size = filesize($original_file);
@@ -180,34 +189,57 @@ function snn_auto_optimize_on_upload($attachment_id) {
     // Mirror CompressX: discard the conversion if it didn't actually save space.
     if ($new_size >= $original_size) {
         @unlink($saved['path']);
+        return $upload;
+    }
+
+    // Original file is intentionally kept on disk for restore. The attachment
+    // does not exist yet, so remember the details for add_attachment.
+    snn_image_opt_auto_pending($saved['path'], array(
+        '_snn_original_url'        => $upload['url'],
+        '_snn_original_file'       => $original_file,
+        '_snn_original_size'       => $original_size,
+        '_snn_original_total_size' => $original_size,
+        '_snn_optimized_size'      => $new_size,
+    ));
+
+    $upload['file'] = $saved['path'];
+    $upload['url']  = trailingslashit(dirname($upload['url'])) . basename($saved['path']);
+    $upload['type'] = $target['mime'];
+
+    return $upload;
+}
+
+/**
+ * Hand-over between upload and attachment creation within one request.
+ * With $meta: stores it for $file. Without: returns it once and forgets it.
+ */
+function snn_image_opt_auto_pending($file, $meta = null) {
+    static $pending = array();
+    $key = wp_normalize_path($file);
+
+    if ($meta !== null) {
+        $pending[$key] = $meta;
+        return null;
+    }
+
+    $found = isset($pending[$key]) ? $pending[$key] : null;
+    unset($pending[$key]);
+    return $found;
+}
+
+add_action('add_attachment', 'snn_auto_optimize_record_attachment');
+function snn_auto_optimize_record_attachment($attachment_id) {
+    $file = get_attached_file($attachment_id);
+    $meta = $file ? snn_image_opt_auto_pending($file) : null;
+    if (!$meta) {
         return;
     }
 
-    $original_url = wp_get_attachment_url($attachment_id);
-    $upload_dir = wp_upload_dir();
-    $new_url = str_replace($upload_dir['basedir'], $upload_dir['baseurl'], $saved['path']);
-
-    update_post_meta($attachment_id, '_snn_original_url', $original_url);
-    update_post_meta($attachment_id, '_snn_original_file', $original_file);
-    update_post_meta($attachment_id, '_snn_original_size', $original_size);
-    update_post_meta($attachment_id, '_snn_original_total_size', $original_size);
-
-    update_attached_file($attachment_id, $saved['path']);
-
-    wp_update_post(array(
-        'ID'             => $attachment_id,
-        'post_mime_type' => $target['mime'],
-        'guid'           => $new_url,
-    ));
-
+    foreach ($meta as $key => $value) {
+        update_post_meta($attachment_id, $key, $value);
+    }
     update_post_meta($attachment_id, '_snn_optimized', '1');
     update_post_meta($attachment_id, '_snn_optimized_date', current_time('mysql'));
-    update_post_meta($attachment_id, '_snn_optimized_size', $new_size);
-
-    // Original file is intentionally kept on disk for restore; the caller
-    // (media_handle_upload() / REST controller) will call
-    // wp_generate_attachment_metadata() right after this hook returns,
-    // building all thumbnail sizes from the file we just replaced above.
 }
 
 // Render the image optimization page
@@ -3654,8 +3686,10 @@ function snn_restore_original_image() {
     // Update to use the correct path
     $original_file = $correct_original_file;
     
-    // Get current WebP file path to delete later
+    // Get current WebP file path and its sizes to delete later. Both must be read
+    // before the metadata is regenerated from the original.
     $current_file = get_attached_file($attachment_id);
+    $current_metadata = wp_get_attachment_metadata($attachment_id);
     
     // Determine original mime type from file extension
     $extension = strtolower(pathinfo($original_file, PATHINFO_EXTENSION));
@@ -3701,7 +3735,6 @@ function snn_restore_original_image() {
         }
 
         // Delete WebP thumbnails
-        $current_metadata = wp_get_attachment_metadata($attachment_id);
         if (!empty($current_metadata['sizes']) && is_array($current_metadata['sizes'])) {
             $current_dir = dirname($current_file);
             foreach ($current_metadata['sizes'] as $size_name => $size_info) {
