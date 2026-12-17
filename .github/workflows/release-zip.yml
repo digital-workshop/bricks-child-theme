@@ -13,6 +13,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Build theme zip
         run: |
@@ -20,7 +22,27 @@ jobs:
           git archive HEAD | tar -x -C /tmp/pkg/bricks-child-theme
           (cd /tmp/pkg && zip -r "$GITHUB_WORKSPACE/bricks-child-theme.zip" bricks-child-theme)
 
+      # Sites installed from GitHub's source zipball have their theme in a
+      # folder named "digital-workshop-bricks-child-theme-<commit>". Up to
+      # 1.1.5 the updater only takes an asset named exactly like that folder
+      # and otherwise falls back to the zipball, which lands in a new folder.
+      # One zip per earlier release commit lets those sites update in place.
+      - name: Build zips for legacy folder names
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/legacy"
+          for tag in $(git tag); do
+            sha=$(git rev-parse --short=7 "$tag^{commit}")
+            name="digital-workshop-bricks-child-theme-$sha"
+            [ -e "$GITHUB_WORKSPACE/legacy/$name.zip" ] && continue
+            mkdir -p "/tmp/legacy/$name"
+            git archive HEAD | tar -x -C "/tmp/legacy/$name"
+            (cd /tmp/legacy && zip -qr "$GITHUB_WORKSPACE/legacy/$name.zip" "$name")
+          done
+          ls "$GITHUB_WORKSPACE/legacy"
+
       - name: Attach zip to release
         uses: softprops/action-gh-release@v2
         with:
-          files: bricks-child-theme.zip
+          files: |
+            bricks-child-theme.zip
+            legacy/*.zip
