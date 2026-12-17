@@ -46,24 +46,70 @@ function snn_brx_fork_get_latest_release() {
 }
 
 /**
- * Resolve the zip to install: prefer a manually uploaded asset named
- * "<theme-slug>.zip" on the release (gives full control over the zip's
- * contents), otherwise fall back to GitHub's auto-generated source zip.
+ * Resolve the zip to install: prefer the asset that release-zip.yml attaches
+ * to every release ("bricks-child-theme.zip"), or one named after this
+ * site's theme folder, and only fall back to GitHub's auto-generated source
+ * zip if neither exists. The folder name inside the zip no longer matters:
+ * snn_brx_fork_keep_theme_folder() below renames it to the installed folder.
  */
 function snn_brx_fork_get_download_url($release_data) {
     global $snn_fork_theme_slug;
 
-    $expected_asset_name = $snn_fork_theme_slug . '.zip';
+    $wanted = array('bricks-child-theme.zip', $snn_fork_theme_slug . '.zip');
 
     if (isset($release_data->assets) && is_array($release_data->assets)) {
-        foreach ($release_data->assets as $asset) {
-            if (isset($asset->browser_download_url) && $asset->name === $expected_asset_name) {
-                return $asset->browser_download_url;
+        foreach ($wanted as $name) {
+            foreach ($release_data->assets as $asset) {
+                if (isset($asset->browser_download_url) && $asset->name === $name) {
+                    return $asset->browser_download_url;
+                }
             }
         }
     }
 
     return $release_data->zipball_url ?? '';
+}
+
+/**
+ * Keep the theme folder name stable across updates.
+ *
+ * WordPress installs a theme update into a folder named like the top folder
+ * inside the zip. GitHub's source zipball names that folder
+ * "digital-workshop-bricks-child-theme-<commit>", so every release landed in
+ * a new folder: core deleted the old one and then had to switch the active
+ * theme ("stylesheet" option) to the new name. If anything blocks that
+ * switch (e.g. NinjaFirewall during a REST/WP-Fleet update), the site is left
+ * pointing at a folder that no longer exists.
+ *
+ * Renaming the unpacked folder to the theme's current folder name means the
+ * update replaces the theme in place and the active theme never changes.
+ */
+add_filter('upgrader_source_selection', 'snn_brx_fork_keep_theme_folder', 10, 4);
+function snn_brx_fork_keep_theme_folder($source, $remote_source, $upgrader, $hook_extra = array()) {
+    global $wp_filesystem, $snn_fork_theme_slug;
+
+    if (is_wp_error($source) || empty($hook_extra['theme']) || $hook_extra['theme'] !== $snn_fork_theme_slug) {
+        return $source;
+    }
+
+    // Zip without a top-level folder: nothing to rename.
+    if (untrailingslashit($source) === untrailingslashit($remote_source)) {
+        return $source;
+    }
+
+    $wanted = trailingslashit($remote_source) . $snn_fork_theme_slug;
+    if (untrailingslashit($source) === $wanted) {
+        return $source;
+    }
+
+    if (!$wp_filesystem || !$wp_filesystem->move(untrailingslashit($source), $wanted, true)) {
+        return new WP_Error(
+            'snn_theme_folder_rename_failed',
+            sprintf('Theme-Ordner konnte nicht auf "%s" umbenannt werden.', $snn_fork_theme_slug)
+        );
+    }
+
+    return trailingslashit($wanted);
 }
 
 /**

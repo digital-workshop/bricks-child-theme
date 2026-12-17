@@ -2,6 +2,12 @@
 
 Alle wichtigen Änderungen am Theme. Ältere Versionen (vor 1.0) sind auf der [Releases-Seite](https://github.com/digital-workshop/bricks-child-theme/releases) dokumentiert.
 
+## [1.1.6] – 2026-12-17
+
+### Behoben
+
+- **Theme-Update über GitHub:** Das Theme behält bei Updates seinen Ordnernamen. Bisher landete jede Version in einem neuen Ordner (z. B. `digital-workshop-bricks-child-theme-a97bf13`), und WordPress musste das aktive Theme umstellen. Hat ein Sicherheits-Plugin wie NinjaFirewall das blockiert, zeigte die Seite auf einen gelöschten Ordner. Updates holen jetzt außerdem immer das fertige Release-Zip.
+
 ## [1.1.5] – 2026-12-16
 
 ### Behoben
